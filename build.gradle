@@ -1,0 +1,10 @@
+// 根构建脚本。与 ShadowSpace_Java 同款 AGP，确保消费 AAR 无版本摩擦。
+buildscript {
+    repositories { google(); mavenCentral() }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:9.3.2'
+    }
+}
+allprojects {
+    repositories { google(); mavenCentral() }
+}

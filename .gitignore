@@ -1,0 +1,32 @@
+# Android / Gradle local output
+.gradle/
+**/build/
+.idea/
+*.iml
+local.properties
+.externalNativeBuild/
+.cxx/
+Releases/
+# SDK and compiled application/native artifacts
+*.aar
+*.apk
+*.aab
+*.so
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+# Private signing, credentials and local configuration
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+.env
+.env.*
+!*.example
+signing/
+credentials*.json
+secrets*.json
+release.properties
+key.properties
+*.log

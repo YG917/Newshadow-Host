@@ -1,0 +1,57 @@
+// ShadowSpace 宿主测试 App。引用 app/libs 下编译好的 ShadowSpace AAR（含 jniLibs 的 so）。
+// 无第三方 UI 依赖（不引 AndroidX）：纯 android.app.* 编程式界面。
+plugins { id 'com.android.application' }
+
+android {
+    namespace = 'newshadow.host'
+    compileSdk = 37
+
+    defaultConfig {
+        applicationId = 'newshadow.host'
+        minSdk = 28
+        // 对齐 Mundo 的兼容立场：宿主 target 保持较低，避免把新平台行为施加到（未来运行的）guest；
+        // 且 target < 30 时不受包可见性过滤，getInstalledApplications 可直接列出全部应用（免 QUERY_ALL_PACKAGES）。
+        targetSdk = 28
+        versionCode = 1
+        versionName = '0.1'
+        // 与 AAR 内 so 一致，仅 arm64。
+        ndk { abiFilters += ['arm64-v8a'] }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildTypes {
+        release {
+            debuggable = false
+            minifyEnabled = false
+            // SDK integration sample: use the local Android debug signing identity for testing.
+            // The SDK AAR already carries distribution protection independently of this build type.
+            signingConfig = signingConfigs.debug
+        }
+    }
+
+    // so 解压到 /data/app/.../lib/arm64/，而非从 base.apk 内直接映射加载。
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            keepDebugSymbols.add('**/libappcore.so')
+        }
+    }
+
+    lint {
+        // 这是覆盖 API 28-37 的低 target 兼容测试宿主，targetSdk 28 是有意保留的测试条件，非发布配置。
+        disable += ['ExpiredTargetSdkVersion']
+    }
+}
+
+dependencies {
+    // Build gate may stage this exact AAR elsewhere when a viewer holds app/libs open.
+    // Keep one dependency, never include a stale libs AAR beside the verified input.
+    def verifiedAar = providers.gradleProperty('newshadowAarPath')
+            .orElse('libs/newshadow-release.aar').get()
+    implementation files(verifiedAar)
+    testImplementation 'junit:junit:4.13.2'
+}

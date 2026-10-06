@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ShadowSpace 宿主测试模板清单。系统 Material 主题，避免引入 AndroidX。 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application
+        android:name=".HostApp"
+        android:label="@string/app_name"
+        android:allowBackup="false"
+        android:theme="@android:style/Theme.Material.Light.DarkActionBar">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- OriginOS Recents opts this package into separate non-main-affinity cards.
+                 This is a launcher declaration; Activity launch and task reuse stay unchanged. -->
+            <intent-filter>
+                <action android:name="vivo.action.recents.ENABLE_MULTI_TASK" />
+            </intent-filter>
+            <meta-data android:name="enable_multi_task" android:value="true" />
+        </activity>
+        <!-- 仅调试用:物理 Host 进程(真实 Host UID,不经 guest bootstrap/无身份转换/无 J/S hook)里的
+             WebView attached 离线对照 Activity。非 launcher,仅显式 `am start -n newshadow.host/.WvTestActivity`。
+             与独立测试 App newshadow.wvtest 用完全相同的离线 HTML/WebView 设置/可见布局,构成 B 组对照。 -->
+        <activity
+            android:name=".WvTestActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+        <provider
+            android:name=".AdbCloneControlProvider"
+            android:authorities="${applicationId}.adbclone"
+            android:exported="true" />
+    </application>
+</manifest>

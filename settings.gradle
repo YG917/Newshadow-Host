@@ -1,0 +1,3 @@
+// ShadowSpace 宿主测试模板：单 app 模块，引用 app/libs 下编译好的 ShadowSpace AAR。
+rootProject.name = "Newshadow-Host"
+include ':app'

@@ -9,8 +9,6 @@ package newshadow.host;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
-import android.content.Context;
-import android.net.Uri;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
@@ -30,28 +28,15 @@ import android.widget.Toast;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.io.File;
-import java.util.concurrent.Callable;
-import java.util.concurrent.Executors;
-import java.util.function.Consumer;
 
 import shadow.space.ShadowSpace;
 import shadow.space.api.CloneId;
 import shadow.space.api.CloneInfo;
-import shadow.space.api.NativePatch;
 import shadow.space.util.Log;
 
 public class MainActivity extends Activity {
-    private static final int PICK_NATIVE_PATCH = 301;
-    private static final Handler patchDelivery = new Handler(Looper.getMainLooper());
-    private static final PatchImportSession patchSession = new PatchImportSession(
-            Executors.newSingleThreadExecutor(r -> new Thread(r, "import-native-patch")),
-            task -> patchDelivery.post(task));
-    private TextView patchStatus;
     private LogUploadController logUpload;
-    private Button choosePatch;
-    private Button disablePatch;
-    private final Consumer<PatchImportSession.Snapshot> patchObserver = this::renderPatch;
+    private LicenseActivationController activation;
 
     /** 一个可创建分身的应用条目。 */
     private static final class AppEntry {
@@ -92,20 +77,8 @@ public class MainActivity extends Activity {
         int pad = dp(12);
         root.setPadding(pad, pad, pad, pad);
 
-        LinearLayout patchActions = new LinearLayout(this);
-        choosePatch = new Button(this);
-        choosePatch.setText("选择补丁 SO");
-        choosePatch.setOnClickListener(v -> chooseNativePatch());
-        patchActions.addView(choosePatch, new LinearLayout.LayoutParams(0, -2, 1));
-        disablePatch = new Button(this);
-        disablePatch.setText("停用补丁");
-        disablePatch.setOnClickListener(v -> disableNativePatch());
-        patchActions.addView(disablePatch, new LinearLayout.LayoutParams(0, -2, 1));
-        root.addView(patchActions);
-        patchStatus = new TextView(this);
-        root.addView(patchStatus);
         logUpload = new LogUploadController(this, root);
-        new LicenseActivationController(this, root);
+        activation = new LicenseActivationController(this, root);
 
         root.addView(header("已创建的分身（点击=启动，长按=停止 / 删除登记）"));
         Button refresh = new Button(this);
@@ -163,20 +136,18 @@ public class MainActivity extends Activity {
         resumed = true;
         if (logUpload != null) logUpload.attach();
         refreshClones();
-        patchSession.attach(patchObserver);
-        if (!patchSession.snapshot().initialized && !patchSession.snapshot().busy) {
-            Context app = getApplicationContext();
-            submitPatch("正在读取补丁状态…", "",
-                    () -> patchStore(app).readSelected());
-        }
     }
 
     @Override protected void onPause() {
         resumed = false;
         if (logUpload != null) logUpload.detach();
-        patchSession.detach(patchObserver);
         handler.removeCallbacks(pendingRefresh);
         super.onPause();
+    }
+
+    @Override protected void onDestroy() {
+        if (activation != null) activation.destroy();
+        super.onDestroy();
     }
 
     @Override protected void onSaveInstanceState(Bundle outState) {
@@ -224,6 +195,10 @@ public class MainActivity extends Activity {
         intent.removeExtra("launch");
         final int userId = intent.getIntExtra("user", 0);
         Log.d("HostLaunch", "entry=CLI event=REQUEST pkg=" + logPackage(pkg) + " user=" + userId);
+        awaitActivation("CLI", pkg, userId, () -> launchFromIntent(pkg, userId));
+    }
+
+    private void launchFromIntent(String pkg, int userId) {
         try {
             boolean exists = false;
             for (CloneInfo c : ShadowSpace.getClones()) {
@@ -244,66 +219,6 @@ public class MainActivity extends Activity {
 
     // ---------------- 动作 ----------------
 
-    private void chooseNativePatch() {
-        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
-                .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
-        try { startActivityForResult(picker, PICK_NATIVE_PATCH); }
-        catch (android.content.ActivityNotFoundException failure) {
-            Log.w("NativePatch", "系统文件选择器不可用", failure);
-            toast("系统文件选择器不可用，原补丁选择保留");
-        }
-    }
-
-    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != PICK_NATIVE_PATCH || resultCode != RESULT_OK) return;
-        Uri uri = data == null ? null : data.getData();
-        if (uri == null || !"content".equals(uri.getScheme())) {
-            toast("未获得有效文件，原补丁选择保留");
-            return;
-        }
-        Context app = getApplicationContext();
-        submitPatch("正在导入并校验补丁…", "补丁已导入，下次启动生效。",
-                () -> patchStore(app).importLibrary(app.getContentResolver().openInputStream(uri)));
-    }
-
-    private void disableNativePatch() {
-        Context app = getApplicationContext();
-        submitPatch("正在停用补丁…", "已停用；已运行进程中的补丁不会卸载。", () -> {
-            patchStore(app).disable();
-            return null;
-        });
-    }
-
-    private static PatchLibraryStore patchStore(Context app) throws java.io.IOException {
-        return new PatchLibraryStore(new File(app.getNoBackupFilesDir(), "native-patches"));
-    }
-
-    private void submitPatch(String pending, String success, Callable<NativePatch> action) {
-        if (!patchSession.submit(pending, success, () -> {
-            try {
-                NativePatch patch = action.call();
-                Log.d("NativePatch", "Host selection operation completed sha256="
-                        + (patch == null ? "none" : patch.getSha256()));
-                return patch;
-            } catch (Exception failure) {
-                Log.w("NativePatch", "Host selection operation failed", failure);
-                throw failure;
-            }
-        })) toast("补丁操作正在进行，请等待完成");
-    }
-
-    private void renderPatch(PatchImportSession.Snapshot state) {
-        choosePatch.setEnabled(!state.busy);
-        disablePatch.setEnabled(!state.busy);
-        String selection = !state.initialized ? "补丁状态未确认"
-                : state.selected == null ? "未选择补丁" : "已选择 SHA-256 "
-                        + state.selected.getSha256().substring(0, 12) + "…";
-        patchStatus.setText(selection + (state.message.isEmpty() ? "" : "\n" + state.message)
-                + "\n所有分身的普通主 / 子进程下次启动时加载。"
-                + "\nisolated 服务和 exec 不加载；当前运行进程不热更新。");
-    }
-
     private void create(String pkg) {
         try {
             CloneInfo info = ShadowSpace.createClone(pkg);
@@ -317,6 +232,10 @@ public class MainActivity extends Activity {
     private void launch(CloneInfo info) {
         Log.d("HostLaunch", "entry=LIST event=REQUEST pkg=" + logPackage(info.getPackageName())
                 + " user=" + info.getUserId() + " pendingDelete=" + cloneState.isPendingDelete(info.getId()));
+        awaitActivation("LIST", info.getPackageName(), info.getUserId(), () -> launchReady(info));
+    }
+
+    private void launchReady(CloneInfo info) {
         try {
             boolean ok = cloneState.launch(info.getId());
             Log.d("HostLaunch", "entry=LIST event=RESULT pkg=" + logPackage(info.getPackageName())
@@ -326,6 +245,21 @@ public class MainActivity extends Activity {
             Log.w("HostLaunch", "entry=LIST event=THROW pkg=" + logPackage(info.getPackageName())
                     + " user=" + info.getUserId(), e);
             toast("启动失败：" + e.getMessage());
+        }
+    }
+
+    private void awaitActivation(String entry, String pkg, int userId, Runnable action) {
+        if (isFinishing() || isDestroyed()) return;
+        StartupActivationCoordinator.Request request = activation.whenReady(pkg + "@" + userId, action, () -> {
+            Log.d("HostLaunch", "entry=" + entry + " event=AUTH_NOT_READY pkg=" + logPackage(pkg)
+                    + " user=" + userId);
+            toast("授权未就绪，启动请求未提交：" + pkg + " @ user " + userId);
+        });
+        if (request == StartupActivationCoordinator.Request.WAITING
+                || request == StartupActivationCoordinator.Request.COALESCED) {
+            Log.d("HostLaunch", "entry=" + entry + " event=WAIT_ACTIVATION pkg=" + logPackage(pkg)
+                    + " user=" + userId);
+            toast("正在等待授权结果：" + pkg + " @ user " + userId);
         }
     }
 

@@ -70,8 +70,12 @@ final class LogUploadController {
         return "正在上传："+mib(p.completedBytes)+" / "+mib(p.totalBytes)+" MiB";
     }
     private static String resultText(LogUploadResult r) {
+        if (r.status == LogUploadResult.Status.UPLOADED && "PAN_REVIEW_PENDING".equals(r.code))
+            return "日志已上传网盘，暂不可下载（审核状态：" + r.reviewStatus + "）。"
+                    + (r.partial ? "部分证据缺失。" : "");
         if (r.status == LogUploadResult.Status.UPLOADED)
             return r.partial ? "日志已上传，部分证据缺失。" : "日志上传完成。";
+        if ("PAN_COMPLETION_UNKNOWN".equals(r.code)) return "上传结果未确认，密文已保留，请先到网盘核对。";
         if (r.status == LogUploadResult.Status.CANCELLED) return "上传已取消。";
         return "上传失败：" + r.code;
     }

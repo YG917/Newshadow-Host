@@ -21,6 +21,7 @@ Releases/
 *.pfx
 *.pem
 *.key
+*.der
 .env
 .env.*
 !*.example
@@ -29,4 +30,6 @@ credentials*.json
 secrets*.json
 release.properties
 key.properties
+keystore.properties
+gradle-local.properties
 *.log

@@ -3,10 +3,15 @@
 plugins { id 'com.android.application' }
 
 android {
+    buildFeatures { buildConfig = true }
     namespace = 'newshadow.host'
     compileSdk = 37
 
     defaultConfig {
+        // Optional local build input. No real activation material is committed.
+        def configuredCard = providers.gradleProperty('newshadowLicenseCard')
+                .orElse(providers.environmentVariable('NEWSHADOW_LICENSE_CARD')).orElse('').get()
+        buildConfigField 'String', 'NEWSHADOW_LICENSE_CARD', groovy.json.JsonOutput.toJson(configuredCard)
         applicationId = 'newshadow.host'
         minSdk = 28
         // 对齐 Mundo 的兼容立场：宿主 target 保持较低，避免把新平台行为施加到（未来运行的）guest；
@@ -27,7 +32,7 @@ android {
         release {
             debuggable = false
             minifyEnabled = false
-            // SDK integration sample: use the local Android debug signing identity for testing.
+            // Integration sample: local Android debug signing is for testing only.
             // The SDK AAR already carries distribution protection independently of this build type.
             signingConfig = signingConfigs.debug
         }

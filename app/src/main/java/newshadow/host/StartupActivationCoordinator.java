@@ -3,11 +3,12 @@ package newshadow.host;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.LongConsumer;
 
 /** UI-thread-owned startup waiting state; SDK results remain the authority. */
 final class StartupActivationCoordinator {
     static final int MAX_PENDING_LAUNCHES = 16;
-    enum Request { RUN, WAITING, COALESCED, REJECTED, CLOSED }
+    enum Request { WAITING, COALESCED, REJECTED, CLOSED }
     private enum State { NEW, PENDING, READY, FAILED, CLOSED }
 
     private static final class Pending {
@@ -22,6 +23,7 @@ final class StartupActivationCoordinator {
     private final Map<String, Pending> pending = new LinkedHashMap<>();
     private State state = State.NEW;
     private boolean startupRequested;
+    private boolean onlineAttempted;
     private long sequence;
 
     long beginStartup() {
@@ -33,17 +35,34 @@ final class StartupActivationCoordinator {
     long beginActivation() {
         if (state == State.PENDING || state == State.CLOSED) return 0;
         state = State.PENDING;
+        onlineAttempted = false;
         return ++sequence;
     }
 
     boolean isPending() { return state == State.PENDING; }
 
+    boolean isCurrent(long request) { return state == State.PENDING && request == sequence; }
+
+    /** A passive status check may acquire intent only from an accepted launch in this batch. */
+    boolean hasPendingLaunches(long request) { return isCurrent(request) && !pending.isEmpty(); }
+
+    /** Neither duplicate observations nor an unsuccessful result may retry an online attempt. */
+    boolean claimOnlineAttempt(long request) {
+        if (!isCurrent(request) || onlineAttempted) return false;
+        onlineAttempted = true;
+        return true;
+    }
+
+    /** Every new batch observes the current SERVER; READY is never a reusable lease. */
+    Request awaitFresh(String identity, Runnable ready, Runnable unavailable, LongConsumer verify) {
+        long request = beginActivation();
+        Request result = await(identity, ready, unavailable);
+        if (request != 0) verify.accept(request);
+        return result;
+    }
+
     Request await(String identity, Runnable ready, Runnable unavailable) {
         if (state == State.CLOSED) return Request.CLOSED;
-        if (state == State.READY) {
-            ready.run();
-            return Request.RUN;
-        }
         if (state == State.FAILED || pending.size() >= MAX_PENDING_LAUNCHES
                 && !pending.containsKey(identity)) {
             unavailable.run();

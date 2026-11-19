@@ -22,6 +22,12 @@ Releases/
 *.pem
 *.key
 *.der
+*.cer
+*.crt
+*.pk8
+*.p8
+*.bks
+*.idsig
 .env
 .env.*
 !*.example

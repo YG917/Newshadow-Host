@@ -12,7 +12,7 @@ import android.os.Process;
 import shadow.space.ShadowSpace;
 import shadow.space.api.CloneInfo;
 
-/** Shell-only test control for an existing clone; no account or data-directory operation. */
+/** Shell-only sample control for an existing clone; deletion requires explicit confirmation. */
 public final class AdbCloneControlProvider extends ContentProvider {
     private static final int ROOT_UID = 0;
     private static final int SHELL_UID = 2000;

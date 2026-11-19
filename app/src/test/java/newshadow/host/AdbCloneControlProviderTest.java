@@ -22,5 +22,13 @@ public final class AdbCloneControlProviderTest {
                 () -> AdbCloneControlProvider.parseVirtualUser(-1L));
         assertThrows(IllegalArgumentException.class,
                 () -> AdbCloneControlProvider.parseVirtualUser(2147483648L));
+        assertThrows(IllegalArgumentException.class,
+                () -> AdbCloneControlProvider.parseVirtualUser(null));
+        assertThrows(IllegalArgumentException.class,
+                () -> AdbCloneControlProvider.parseVirtualUser(0.0));
+        assertThrows(IllegalArgumentException.class,
+                () -> AdbCloneControlProvider.parseVirtualUser(true));
+        assertThrows(IllegalArgumentException.class,
+                () -> AdbCloneControlProvider.parseVirtualUser("0 "));
     }
 }

@@ -14,6 +14,7 @@ import shadow.space.api.CloneInfo;
 final class CloneListState {
     interface Backend {
         List<CloneInfo> getClones();
+        CloneInfo create(CloneId id);
         boolean launch(CloneId id);
         void stop(CloneId id);
         void delete(CloneId id);
@@ -25,6 +26,25 @@ final class CloneListState {
     private final Set<CloneId> pendingDeletes = new LinkedHashSet<>();
 
     CloneListState(Backend backend) { this.backend = backend; }
+
+    /** Detached values only: no Activity ever observes the worker's mutable collections. */
+    static final class Snapshot {
+        final long version;
+        final List<CloneInfo> rows;
+        final Set<CloneId> pendingDeletes;
+
+        Snapshot(long version, Collection<CloneInfo> rows, Collection<CloneId> pendingDeletes) {
+            this.version = version;
+            this.rows = Collections.unmodifiableList(new ArrayList<>(rows));
+            this.pendingDeletes = Collections.unmodifiableSet(new LinkedHashSet<>(pendingDeletes));
+        }
+
+        CloneInfo itemAt(int position) {
+            return position >= 0 && position < rows.size() ? rows.get(position) : null;
+        }
+    }
+
+    Snapshot snapshot(long version) { return new Snapshot(version, rows, pendingDeletes); }
 
     List<CloneInfo> rows() { return rowView; }
 
@@ -50,6 +70,20 @@ final class CloneListState {
         return backend.launch(id);
     }
 
+    CloneInfo create(CloneId id) {
+        requireNotPending(id);
+        return backend.create(id);
+    }
+
+    /** Caller must obtain a successful fresh registration snapshot first. */
+    boolean launchOrCreate(CloneId id) {
+        requireNotPending(id);
+        boolean registered = false;
+        for (CloneInfo row : rows) if (row.getId().equals(id)) { registered = true; break; }
+        if (!registered) backend.create(id);
+        return backend.launch(id);
+    }
+
     void stop(CloneId id) {
         requireActionable(id);
         backend.stop(id);
@@ -72,6 +106,10 @@ final class CloneListState {
 
     private void requireActionable(CloneId id) {
         requireRegistered(id);
+        requireNotPending(id);
+    }
+
+    private void requireNotPending(CloneId id) {
         if (isPendingDelete(id)) {
             throw new IllegalStateException("删除登记完成状态待确认，请刷新或重试删除");
         }

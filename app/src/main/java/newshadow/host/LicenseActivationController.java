@@ -3,6 +3,7 @@ package newshadow.host;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.text.InputType;
+import android.util.Log;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -22,6 +23,9 @@ final class LicenseActivationController {
     private final TextView status;
     private final Button activate;
     private final StartupActivationCoordinator startup = new StartupActivationCoordinator();
+    // UI-thread revision: a late passive read must not overwrite a newer activation result.
+    private long displayRevision;
+    private volatile boolean destroyed;
     LicenseActivationController(Activity activity, LinearLayout root) {
         this.activity = activity;
         LinearLayout actions = new LinearLayout(activity);
@@ -42,8 +46,9 @@ final class LicenseActivationController {
         new AlertDialog.Builder(activity).setTitle("激活 SDK").setView(input)
                 .setNegativeButton("取消", (dialog, which) -> input.setText(""))
                 .setPositiveButton("在线验证", (dialog, which) -> {
-                    byte[] card = input.getText().toString().getBytes(StandardCharsets.US_ASCII);
+                    byte[] card = input.getText().toString().trim().getBytes(StandardCharsets.US_ASCII);
                     input.setText("");
+                    if (card.length == 0) { status.setText("请输入非空卡密后重试"); return; }
                     long request = startup.beginActivation();
                     if (request == 0 || !alive()) { Arrays.fill(card, (byte) 0); return; }
                     activate.setEnabled(false); status.setText("正在验证…");
@@ -53,53 +58,65 @@ final class LicenseActivationController {
     private void startAutomatically() {
         final long request = startup.beginStartup();
         if (request == 0) return;
+        checkCurrentOwner(request);
+    }
+    private void checkCurrentOwner(long request) {
+        if (!alive() || !startup.isCurrent(request)) return;
+        final long display = ++displayRevision;
         activate.setEnabled(false);
-        status.setText("正在读取授权状态并自动激活…");
+        status.setText("正在核对当前服务授权…");
         Thread thread = new Thread(() -> {
-            ActivationStatus current = null;
-            RuntimeException statusFailure = null;
-            try { current = ShadowSpace.getActivationStatus(); }
+            final ActivationStatus observed;
+            try { observed = ShadowSpace.getActivationStatus(); }
             catch (RuntimeException failure) {
-                // A failed status read is not an authorization result. Try the
-                // one existing activation request, whose own failure is shown.
-                statusFailure = failure;
+                // Transport failure is not evidence of a cold owner. Never replace a
+                // possibly active session merely because its status was unavailable.
+                activationFailed(request, failure);
+                return;
             }
-            final ActivationStatus observed = current;
-            final RuntimeException queryFailure = statusFailure;
             activity.runOnUiThread(() -> {
-                if (!alive()) return;
-                if (usable(observed)) {
-                    // Re-activation replaces the current SERVER session. Keep
-                    // a live ACTIVE session instead of interrupting its clones.
-                    if (startup.complete(request, true)) show(observed);
-                } else {
-                    if (CONFIGURED_LICENSE_CARD.isEmpty()) {
-                        if (startup.complete(request, false)) {
-                            activate.setEnabled(true);
-                            status.setText(queryFailure == null
-                                    ? "未配置启动卡密，请点击卡密激活"
-                                    : "授权状态读取失败（" + queryFailure.getClass().getSimpleName()
-                                            + "），请点击卡密激活重试");
-                        }
-                        return;
-                    }
-                    if (queryFailure != null) status.setText("授权状态读取失败（"
-                            + queryFailure.getClass().getSimpleName() + "），正在验证…");
+                if (!alive() || !startup.isCurrent(request)) return;
+                ActivationReadinessPolicy.Action action = observed == null
+                        ? ActivationReadinessPolicy.Action.UNAVAILABLE
+                        : ActivationReadinessPolicy.decide(observed.getPhase(),
+                                observed.getRemainingMillis(), observed.getFeatures(),
+                                observed.getErrorCode(), observed.getDenialCode(),
+                                startup.hasPendingLaunches(request));
+                action = ActivationReadinessPolicy.withConfiguredCard(action, !CONFIGURED_LICENSE_CARD.isEmpty());
+                Log.d("HostLaunch", "event=AUTH_CHECK ticket=" + request + " phase="
+                        + (observed == null ? "UNAVAILABLE" : observed.getPhase()) + " action=" + action);
+                if (action == ActivationReadinessPolicy.Action.ACTIVATE_COLD_OWNER
+                        || action == ActivationReadinessPolicy.Action.REACTIVATE_TIMED_OUT_OWNER) {
+                    // A user-requested launch may replace a timed-out session once,
+                    // through normal online activation. Passive reads cannot do so.
+                    // Never replace a still-valid renewal or a server-denied session.
                     submitCard(CONFIGURED_LICENSE_CARD.getBytes(StandardCharsets.US_ASCII), request);
+                } else if (action == ActivationReadinessPolicy.Action.ENTER_CARD) {
+                    if (startup.complete(request, false) && display == displayRevision) {
+                        activate.setEnabled(true);
+                        status.setText("未配置启动卡密，请点击“卡密激活”");
+                    }
+                } else if (startup.complete(request, action == ActivationReadinessPolicy.Action.READY)) {
+                    if (display == displayRevision) {
+                        if (observed != null) show(observed); else showFailure(new IllegalStateException());
+                    }
                 }
             });
-        }, "license-startup");
+        }, "license-readiness");
         thread.setDaemon(true); thread.start();
     }
     private void submitCard(byte[] card, long request) {
         try {
-            if (!alive()) return;
+            if (!alive() || !startup.claimOnlineAttempt(request)) return;
+            final long display = ++displayRevision;
+            activate.setEnabled(false);
+            status.setText("正在在线验证…");
             ShadowSpace.activate(card, new ActivationCallback() {
                 @Override public void onResult(ActivationStatus result) {
                     if (result == null) { activationFailed(request, new IllegalStateException()); return; }
                     activity.runOnUiThread(() -> {
                         if (!alive()) return;
-                        if (startup.complete(request, usable(result))) show(result);
+                        if (startup.complete(request, usable(result)) && display == displayRevision) show(result);
                     });
                 }
                 @Override public void onFailure(Throwable failure) { activationFailed(request, failure); }
@@ -110,37 +127,54 @@ final class LicenseActivationController {
     private void activationFailed(long request, Throwable failure) {
         activity.runOnUiThread(() -> {
             if (!alive()) return;
-            if (startup.complete(request, false)) showFailure(failure);
+            long display = displayRevision;
+            if (startup.complete(request, false) && display == displayRevision) showFailure(failure);
         });
     }
     private static boolean usable(ActivationStatus result) {
-        return result != null && result.getPhase() == ActivationStatus.Phase.ACTIVE
-                && result.getRemainingMillis() > 0;
+        return result != null && ActivationReadinessPolicy.decide(result.getPhase(),
+                result.getRemainingMillis(), result.getFeatures()) == ActivationReadinessPolicy.Action.READY;
     }
     StartupActivationCoordinator.Request whenReady(String identity, Runnable action, Runnable unavailable) {
         if (!alive()) return StartupActivationCoordinator.Request.CLOSED;
-        return startup.await(identity, () -> { if (alive()) action.run(); },
-                () -> { if (alive()) unavailable.run(); });
+        return startup.awaitFresh(identity, () -> { if (alive()) action.run(); },
+                () -> { if (alive()) unavailable.run(); }, this::checkCurrentOwner);
     }
-    void destroy() { startup.close(); }
-    private boolean alive() { return !activity.isFinishing() && !activity.isDestroyed(); }
-    private void refresh() {
+    void destroy() { destroyed = true; ++displayRevision; startup.close(); }
+    private boolean alive() { return !destroyed && !activity.isFinishing() && !activity.isDestroyed(); }
+    // Also called by onResume: status display only, never activation or launch replay.
+    void refresh() {
+        if (!alive() || startup.isPending()) return;
+        final long display = ++displayRevision;
         Thread thread = new Thread(() -> {
-            try { show(ShadowSpace.getActivationStatus()); }
-            catch (RuntimeException failure) { showFailure(failure); }
+            try {
+                ActivationStatus result = ShadowSpace.getActivationStatus();
+                activity.runOnUiThread(() -> {
+                    if (!alive() || startup.isPending() || display != displayRevision) return;
+                    if (result != null) show(result); else showFailure(new IllegalStateException());
+                });
+            } catch (RuntimeException failure) {
+                activity.runOnUiThread(() -> {
+                    if (alive() && !startup.isPending() && display == displayRevision) showFailure(failure);
+                });
+            }
         }, "license-status"); thread.setDaemon(true); thread.start();
     }
     private void show(ActivationStatus result) {
         activity.runOnUiThread(() -> {
-            if (activity.isFinishing() || activity.isDestroyed()) return;
+            if (!alive()) return;
             activate.setEnabled(!startup.isPending());
             status.setText("授权：" + result.getPhase() + " · 剩余 " + result.getRemainingMillis() / 1000
-                    + " 秒 · 错误 " + result.getErrorCode() + " / " + result.getDenialCode());
+                    + " 秒 · 错误 " + result.getErrorCode() + " / " + result.getDenialCode()
+                    + (result.getPhase() == ActivationStatus.Phase.BLOCKED
+                            && result.getErrorCode() == 8 && result.getDenialCode() == 0
+                            ? (CONFIGURED_LICENSE_CARD.isEmpty() ? "\n会话已超时，请点击“卡密激活”"
+                                    : "\n会话已超时；再次启动分身时将在线重新验证一次") : ""));
         });
     }
     private void showFailure(Throwable failure) {
         activity.runOnUiThread(() -> {
-            if (activity.isFinishing() || activity.isDestroyed()) return;
+            if (!alive()) return;
             activate.setEnabled(!startup.isPending());
             status.setText("授权请求失败（" + failure.getClass().getSimpleName() + "）");
         });

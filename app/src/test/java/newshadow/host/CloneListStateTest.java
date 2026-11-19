@@ -32,6 +32,12 @@ public final class CloneListStateTest {
             if (listFailure != null) throw listFailure;
             return registered;
         }
+        @Override public CloneInfo create(CloneId id) {
+            action("create", id);
+            CloneInfo info = new CloneInfo(id, "/sample.apk");
+            registered.add(info);
+            return info;
+        }
         @Override public boolean launch(CloneId id) {
             action("launch", id);
             return launchAccepted;
@@ -205,5 +211,36 @@ public final class CloneListStateTest {
         state.refresh();
         assertFalse(state.launch(FIRST.getId()));
         assertEquals(Collections.singletonList("launch:sample.first@0"), backend.calls);
+    }
+
+    @Test public void detachedSnapshotDoesNotChangeAfterWorkerRefreshOrDelete() {
+        Backend backend = new Backend();
+        backend.registered.add(FIRST);
+        CloneListState state = new CloneListState(backend);
+        state.refresh();
+        CloneListState.Snapshot before = state.snapshot(7);
+        state.delete(FIRST.getId());
+        CloneListState.Snapshot pending = state.snapshot(8);
+        backend.registered.clear();
+        state.refresh();
+        assertEquals(7, before.version);
+        assertEquals(Collections.singletonList(FIRST), before.rows);
+        assertTrue(before.pendingDeletes.isEmpty());
+        assertTrue(pending.pendingDeletes.contains(FIRST.getId()));
+        assertThrows(UnsupportedOperationException.class, () -> before.rows.clear());
+        assertThrows(UnsupportedOperationException.class, () -> pending.pendingDeletes.clear());
+        assertNull(before.itemAt(-1));
+    }
+
+    @Test public void pendingDeleteBlocksCreateAndCliButAllowsAnotherIdentity() {
+        Backend backend = new Backend();
+        backend.registered.add(FIRST);
+        CloneListState state = new CloneListState(backend);
+        state.refresh();
+        state.delete(FIRST.getId());
+        assertThrows(IllegalStateException.class, () -> state.create(FIRST.getId()));
+        assertThrows(IllegalStateException.class, () -> state.launchOrCreate(FIRST.getId()));
+        assertTrue(state.launchOrCreate(SECOND.getId()));
+        assertEquals(Arrays.asList("delete:sample.first@0", "create:sample.first@1", "launch:sample.first@1"), backend.calls);
     }
 }

@@ -1,40 +1,35 @@
 # 宿主测试界面
 
-这是纯 `android.app.*` 示例 Host。上方展示真实登记列表，空态没有可点击占位行；下方选择应用创建分身。
+上方显示已登记分身，下方列出本机可启动的应用。点击下方应用创建分身；点击已登记行会在授权就绪后提交启动。列表为空时没有可点击的占位行。手动激活与可选本机构建配置见[启动授权](../README.md#启动授权)。
 
-## 启动与授权
+## 停止和删除不是同一操作
 
-启动时查询 SDK 的真实授权状态。有效会话直接复用；配置了本机启动卡密时自动请求在线激活，
-列表和 CLI 启动在结果返回前等待。未配置时使用“卡密激活”按钮；失败结果原样呈现，不自动重放启动请求。
-具体构建配置见[仓库说明](../README.md#启动授权)。
+| 操作 | 提交后发生什么 |
+| --- | --- |
+| 停止分身 | 请求停止；登记与分身数据保留。提交不代表进程已经退出。 |
+| 删除分身 | 二次确认后请求停止，退出完成后移除登记。SDK 分别尝试清理该分身的内部数据（CE / DE）和专属外部数据；已清除的数据不可恢复。不会卸载物理 APK。 |
 
-## 宿主自有 SO
+删除可以异步完成。示例只在新的 `getClones()` 快照中确认登记消失，**不据此断言所有文件已清空**。待确认时不能重新创建、启动或停止同一身份；可长按手动重试删除。列表读取失败会保留之前的快照，不重放删除请求。
 
-示例不提供用户 SO 选择、存储或 SDK 补丁入口；有需要时由宿主自行管理 ABI、更新和标准加载时机。
-SDK 自身的 `appcore` 初始化仍由标准接入流程完成。
+## ADB 调试
 
-## ADB 控制
-
-入口只接受物理 shell/root UID，并要求显式包名和虚拟用户。先枚举设备，再指定自己的设备序列号：
+先用 `adb devices -l` 确认自己的设备，将 `DEVICE_SERIAL`、`<package>` 和虚拟用户换为实际目标。以下命令只是示例，不会由应用自动执行：
 
 ```text
-adb devices -l
 adb -s DEVICE_SERIAL shell content call --uri content://newshadow.host.adbclone --method registered.v1 --arg <package> --extra user:i:0
 adb -s DEVICE_SERIAL shell content call --uri content://newshadow.host.adbclone --method stop.v1 --arg <package> --extra user:i:0
-adb -s DEVICE_SERIAL shell am start --display 0 -f 0x14000000 -n newshadow.host/.MainActivity --es launch <package> --ei user 0
+adb -s DEVICE_SERIAL shell am start -n newshadow.host/.MainActivity --es launch <package> --ei user 0
 ```
 
-返回 `SUBMITTED` 仅表示请求提交，实际启动／停止须另核对。删除入口另要求 `DELETE_REGISTRATION` 确认字串；
-执行前核对所用 SDK 的删除合同和页面提示，删除与停止不同，可能涉及分身应用数据清理。
-示例不自动执行删除、卸载或清数据。停止保留登记和实例数据。
+前两条调用的是仅接受物理 shell/root UID 的示例 provider；必须提供包名和虚拟用户。它的删除方法沿用名字 `delete-registration.v1`，需额外确认 `DELETE_REGISTRATION`，**并非只删登记**。返回 `SUBMITTED` 仅表示已提交。
 
-## 列表状态
+第三条走测试 Activity 的启动 Intent，不是受上述 UID 校验保护的管理接口。它会在指定身份尚未登记时先创建再提交启动；业务宿主不需要此测试入口时应将其移除。
 
-- 点击登记提交启动请求；提交成功不表示分身已就绪。
-- 长按可停止或确认删除；待确认删除的身份不重新创建／启动。
-- 删除返回后等待真实列表快照确认登记消失，不以返回值宣称异步清理已完成。
-- 页面恢复后重读列表，失败保留原快照；刷新不会自动重放删除请求。
-- `CloneListState` 管理稳定身份和待确认集合，UI 不直接处理实例目录。
+## 队列与页面重建
+
+- 同一页面上尚在途的相同操作会合并，队列满时明确告知未提交。启动返回 `true` 不代表目标应用已就绪。
+- 关闭页面不会中断已经执行的 SDK 调用。已入队的 CLI 启动归宿主进程管理；已关闭页面不再接收结果。
+- 日志由用户点击上传。回到页面可以看到同一进程内正在进行的任务；开启普通日志或诊断快照不会自动上传。
 
 ## 验证
 
@@ -42,5 +37,4 @@ adb -s DEVICE_SERIAL shell am start --display 0 -f 0x14000000 -n newshadow.host/
 ./gradlew.bat :app:testDebugUnitTest --offline
 ```
 
-测试覆盖列表状态、shell 控制输入、启动等待队列、同身份合并、激活失败及过期回调。
-JVM 测试不代替 Android 窗口、触摸、授权服务或分身业务的设备验收。
+JVM 用例覆盖授权就绪策略、启动等待与过期回调、后台队列、列表快照、删除确认和 ADB 输入解析。它们不替代设备上的窗口、触摸、授权服务或业务启动验收。

@@ -17,8 +17,10 @@ public class HostApp extends Application {
     @Override
     protected void attachBaseContext(Context base) {
         super.attachBaseContext(base);
-        // 测试宿主显式开启；生产宿主默认关闭，避免暴露 ROM/Hook 指纹。
+        // 仅示例显式开启诊断快照和普通日志；业务宿主按需选择。
         ShadowSpace.setDiagnosticsEnabled(true);
+        // 测试宿主需要引导日志；普通宿主可省略。文件和 SDK logcat 镜像共用这个开关。
+        ShadowSpace.setLogging(true);
         // 完成物理进程角色判定与引导。
         ShadowSpace.attachBaseContext(base, new ClientConfig() {
             @Override public String getHostPackageName() {
@@ -27,7 +29,7 @@ public class HostApp extends Application {
                 return base.getApplicationInfo().packageName;
             }
             @Override public BinderSchemaMode getBinderSchemaMode() {
-                // 测试宿主保留已在 API35 真机验证过的 Connectivity/feature-tag 条件规则。
+                // 此示例选择兼容模式。
                 return BinderSchemaMode.COMPATIBILITY;
             }
         });

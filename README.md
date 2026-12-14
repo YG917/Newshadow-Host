@@ -1,8 +1,8 @@
 # Newshadow Host
 
-我用 Java 和 Android 原生控件写的 Newshadow 宿主示例。同一个应用可以创建多个分身，分别启动、停止和删除。
+Newshadow 的 Android 宿主示例，使用 Java 和原生控件编写。同一个应用可以创建多个分身，分别启动、停止和删除。
 
-[在线演示](https://yg917.github.io/MyVirtualApp/#demo) · [接入指南](https://yg917.github.io/MyVirtualApp/docs.html) · [API 参考](https://yg917.github.io/MyVirtualApp/docs.html#api-directory)
+[项目介绍](https://yg917.github.io/MyVirtualApp/) · [接入文档](https://yg917.github.io/MyVirtualApp/docs.html) · [API 参考](https://yg917.github.io/MyVirtualApp/docs.html#reference)
 
 ## 使用
 

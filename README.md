@@ -1,38 +1,38 @@
 # Newshadow Host
 
-Newshadow 的 Android 宿主示例，使用 Java 和原生控件编写。同一个应用可以创建多个分身，分别启动、停止和删除。
+Android host example for Newshadow, written in Java with native Android views. Create several clones of the same app, then launch, stop and delete each one.
 
-[项目介绍](https://yg917.github.io/MyVirtualApp/) · [接入文档](https://yg917.github.io/MyVirtualApp/docs.html) · [API 参考](https://yg917.github.io/MyVirtualApp/docs.html#reference)
+[Project site](https://yg917.github.io/MyVirtualApp/) · [Docs](https://yg917.github.io/MyVirtualApp/docs.html) ([中文](https://yg917.github.io/MyVirtualApp/docs.zh.html)) · [API reference](https://yg917.github.io/MyVirtualApp/docs.html#reference)
 
-## 使用
+## Usage
 
-点「添加分身」，按应用名或包名搜索。默认填入该应用最小的空闲编号，也可以自己指定。点击分身启动，长按或点「管理」打开操作菜单。
+The app UI is in Chinese. Tap 「添加分身」 (Add clone) and search by app name or package name. The lowest free user ID for that app is filled in by default; you can also enter your own. Tap a clone to launch it; long-press it or tap 「管理」 (Manage) for more actions.
 
-## 构建
+## Build
 
 JDK 21 · Android SDK 37 · Build Tools 36.0.0 · Android 9+ · arm64-v8a
 
-SDK 单独提供。将配套的 `newshadow-release.aar` 放入 `app/libs/`，或通过 `-PnewshadowAarPath` 指定绝对路径。
+The SDK is distributed separately. Put `newshadow-release.aar` in `app/libs/`, or pass an absolute path with `-PnewshadowAarPath`.
 
 ```powershell
 ./gradlew.bat :app:assembleRelease :app:lintRelease :app:testDebugUnitTest
 ```
 
-macOS 和 Linux 使用 `./gradlew`。APK 输出到 `app/build/outputs/apk/release/app-release.apk`。
+On macOS and Linux use `./gradlew`. The APK is written to `app/build/outputs/apk/release/app-release.apk`.
 
-## 启动授权
+## Activation
 
-示例采用本机 Android debug 签名。宿主包名和签名需要与授权登记一致。首次运行点「卡密激活」，已有有效会话会自动复用。
+The example is signed with the local Android debug key. The host package name and signing certificate must match the license registration. On first run tap 「卡密激活」 (Activate with license key); a valid existing session is reused automatically.
 
-## 代码入口
+## Code map
 
-| 入口 | 功能 |
+| Entry | Purpose |
 | --- | --- |
-| [HostApp](app/src/main/java/newshadow/host/HostApp.java) | 在各进程接入 SDK |
-| [MainActivity](app/src/main/java/newshadow/host/MainActivity.java) | 分身列表、编号与操作 |
-| [AppPicker](app/src/main/java/newshadow/host/AppPicker.java) | 按需加载和搜索应用 |
-| [LicenseActivationController](app/src/main/java/newshadow/host/LicenseActivationController.java) | 在线激活与会话状态 |
-| [CloneManagementQueue](app/src/main/java/newshadow/host/CloneManagementQueue.java) | 串行执行分身操作 |
-| [LaunchFeedback](app/src/main/java/newshadow/host/LaunchFeedback.java) | 区分启动提交、维护排队和拒绝 |
+| [HostApp](app/src/main/java/newshadow/host/HostApp.java) | Initializes the SDK in every process |
+| [MainActivity](app/src/main/java/newshadow/host/MainActivity.java) | Clone list, user IDs and actions |
+| [AppPicker](app/src/main/java/newshadow/host/AppPicker.java) | Loads and searches installed apps on demand |
+| [LicenseActivationController](app/src/main/java/newshadow/host/LicenseActivationController.java) | Online activation and session state |
+| [CloneManagementQueue](app/src/main/java/newshadow/host/CloneManagementQueue.java) | Runs clone operations serially |
+| [LaunchFeedback](app/src/main/java/newshadow/host/LaunchFeedback.java) | Tells apart submitted, queued and rejected launches |
 
-[调试与接口变动](app/README.md) · [单元测试](app/src/test/java/newshadow/host)
+[Debugging and API changes](app/README.md) · [Unit tests](app/src/test/java/newshadow/host)

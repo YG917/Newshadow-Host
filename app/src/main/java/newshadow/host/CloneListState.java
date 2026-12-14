@@ -10,12 +10,13 @@ import java.util.Set;
 
 import shadow.space.api.CloneId;
 import shadow.space.api.CloneInfo;
+import shadow.space.api.LaunchDecision;
 
 final class CloneListState {
     interface Backend {
         List<CloneInfo> getClones();
         CloneInfo create(CloneId id);
-        boolean launch(CloneId id);
+        LaunchDecision launch(CloneId id);
         void stop(CloneId id);
         void delete(CloneId id);
     }
@@ -42,6 +43,19 @@ final class CloneListState {
         CloneInfo itemAt(int position) {
             return position >= 0 && position < rows.size() ? rows.get(position) : null;
         }
+
+        int nextUser(String packageName) {
+            Set<Integer> taken = new LinkedHashSet<>();
+            for (CloneInfo info : rows) {
+                if (packageName.equals(info.getPackageName())) taken.add(info.getUserId());
+            }
+            for (CloneId id : pendingDeletes) {
+                if (packageName.equals(id.getPackageName())) taken.add(id.getUserId());
+            }
+            int user = 0;
+            while (taken.contains(user)) user++;
+            return user;
+        }
     }
 
     Snapshot snapshot(long version) { return new Snapshot(version, rows, pendingDeletes); }
@@ -65,22 +79,21 @@ final class CloneListState {
         return before - pendingDeletes.size();
     }
 
-    boolean launch(CloneId id) {
+    LaunchDecision launch(CloneId id) {
         requireActionable(id);
         return backend.launch(id);
     }
 
     CloneInfo create(CloneId id) {
         requireNotPending(id);
+        if (registered(id)) throw new IllegalStateException("该编号已登记，请选择其他编号");
         return backend.create(id);
     }
 
     /** Caller must obtain a successful fresh registration snapshot first. */
-    boolean launchOrCreate(CloneId id) {
+    LaunchDecision launchOrCreate(CloneId id) {
         requireNotPending(id);
-        boolean registered = false;
-        for (CloneInfo row : rows) if (row.getId().equals(id)) { registered = true; break; }
-        if (!registered) backend.create(id);
+        if (!registered(id)) backend.create(id);
         return backend.launch(id);
     }
 
@@ -115,10 +128,12 @@ final class CloneListState {
         }
     }
 
+    private boolean registered(CloneId id) {
+        for (CloneInfo row : rows) if (row.getId().equals(id)) return true;
+        return false;
+    }
+
     private void requireRegistered(CloneId id) {
-        for (CloneInfo row : rows) {
-            if (row.getId().equals(id)) return;
-        }
-        throw new IllegalStateException("分身登记已变化，请刷新列表");
+        if (!registered(id)) throw new IllegalStateException("分身登记已变化，请刷新列表");
     }
 }

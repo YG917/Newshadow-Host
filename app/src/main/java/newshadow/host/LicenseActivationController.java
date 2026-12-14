@@ -4,9 +4,9 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.text.InputType;
 import android.util.Log;
+import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
-import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import java.nio.charset.StandardCharsets;
@@ -22,38 +22,38 @@ final class LicenseActivationController {
     private final Activity activity;
     private final TextView status;
     private final Button activate;
+    private AlertDialog inputDialog;
     private final StartupActivationCoordinator startup = new StartupActivationCoordinator();
     // UI-thread revision: a late passive read must not overwrite a newer activation result.
     private long displayRevision;
     private volatile boolean destroyed;
-    LicenseActivationController(Activity activity, LinearLayout root) {
+    LicenseActivationController(Activity activity, View header) {
         this.activity = activity;
-        LinearLayout actions = new LinearLayout(activity);
-        activate = new Button(activity); activate.setText("卡密激活");
+        activate = header.findViewById(R.id.activate);
+        status = header.findViewById(R.id.license_status);
         activate.setOnClickListener(view -> enterCard());
-        actions.addView(activate, new LinearLayout.LayoutParams(0, -2, 1));
-        Button refresh = new Button(activity); refresh.setText("授权状态");
-        refresh.setOnClickListener(view -> refresh());
-        actions.addView(refresh, new LinearLayout.LayoutParams(0, -2, 1));
-        root.addView(actions);
-        status = new TextView(activity); status.setText("正在读取授权状态…"); root.addView(status);
         startAutomatically();
     }
     private void enterCard() {
-        EditText input = new EditText(activity); input.setSingleLine(true); input.setHint("NS1-…");
+        EditText input = new EditText(activity); input.setSingleLine(true); input.setHint("请输入授权卡密");
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         input.setSaveEnabled(false);
-        new AlertDialog.Builder(activity).setTitle("激活 SDK").setView(input)
-                .setNegativeButton("取消", (dialog, which) -> input.setText(""))
-                .setPositiveButton("在线验证", (dialog, which) -> {
-                    byte[] card = input.getText().toString().trim().getBytes(StandardCharsets.US_ASCII);
-                    input.setText("");
-                    if (card.length == 0) { status.setText("请输入非空卡密后重试"); return; }
-                    long request = startup.beginActivation();
-                    if (request == 0 || !alive()) { Arrays.fill(card, (byte) 0); return; }
-                    activate.setEnabled(false); status.setText("正在验证…");
-                    submitCard(card, request);
-                }).show();
+        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        inputDialog = new AlertDialog.Builder(activity).setTitle("激活 SDK").setView(input)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton("在线验证", null).create();
+        inputDialog.setOnDismissListener(ignored -> input.getText().clear());
+        inputDialog.show();
+        inputDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(ignored -> {
+            String text = input.getText().toString().trim();
+            if (!text.matches("[!-~]{1,64}")) {
+                input.setError("请检查卡密格式和长度");
+                return;
+            }
+            inputDialog.dismiss();
+            long request = startup.beginActivation();
+            if (request != 0 && alive()) submitCard(text.getBytes(StandardCharsets.US_ASCII), request);
+        });
     }
     private void startAutomatically() {
         final long request = startup.beginStartup();
@@ -110,7 +110,7 @@ final class LicenseActivationController {
             if (!alive() || !startup.claimOnlineAttempt(request)) return;
             final long display = ++displayRevision;
             activate.setEnabled(false);
-            status.setText("正在在线验证…");
+            status.setText("正在验证授权…");
             ShadowSpace.activate(card, new ActivationCallback() {
                 @Override public void onResult(ActivationStatus result) {
                     if (result == null) { activationFailed(request, new IllegalStateException()); return; }
@@ -132,7 +132,8 @@ final class LicenseActivationController {
         });
     }
     private static boolean usable(ActivationStatus result) {
-        return result != null && ActivationReadinessPolicy.decide(result.getPhase(),
+        return result != null && ActivationReadinessPolicy.callSucceeded(result)
+                && ActivationReadinessPolicy.decide(result.getPhase(),
                 result.getRemainingMillis(), result.getFeatures()) == ActivationReadinessPolicy.Action.READY;
     }
     StartupActivationCoordinator.Request whenReady(String identity, Runnable action, Runnable unavailable) {
@@ -140,7 +141,12 @@ final class LicenseActivationController {
         return startup.awaitFresh(identity, () -> { if (alive()) action.run(); },
                 () -> { if (alive()) unavailable.run(); }, this::checkCurrentOwner);
     }
-    void destroy() { destroyed = true; ++displayRevision; startup.close(); }
+    void destroy() {
+        destroyed = true;
+        ++displayRevision;
+        startup.close();
+        if (inputDialog != null) inputDialog.dismiss();
+    }
     private boolean alive() { return !destroyed && !activity.isFinishing() && !activity.isDestroyed(); }
     // Also called by onResume: status display only, never activation or launch replay.
     void refresh() {
@@ -164,19 +170,30 @@ final class LicenseActivationController {
         activity.runOnUiThread(() -> {
             if (!alive()) return;
             activate.setEnabled(!startup.isPending());
-            status.setText("授权：" + result.getPhase() + " · 剩余 " + result.getRemainingMillis() / 1000
-                    + " 秒 · 错误 " + result.getErrorCode() + " / " + result.getDenialCode()
-                    + (result.getPhase() == ActivationStatus.Phase.BLOCKED
-                            && result.getErrorCode() == 8 && result.getDenialCode() == 0
-                            ? (CONFIGURED_LICENSE_CARD.isEmpty() ? "\n会话已超时，请点击“卡密激活”"
-                                    : "\n会话已超时；再次启动分身时将在线重新验证一次") : ""));
+            String message = switch (result.getPhase()) {
+                case ACTIVE, RENEWING -> {
+                    boolean ready = ActivationReadinessPolicy.decide(result.getPhase(),
+                            result.getRemainingMillis(), result.getFeatures()) == ActivationReadinessPolicy.Action.READY;
+                    yield ready ? "授权有效 · 剩余 " + result.getRemainingMillis() / 1000 + " 秒"
+                            : "当前会话无法启动分身，请刷新";
+                }
+                case UNACTIVATED -> "尚未激活，请输入卡密";
+                case VERIFYING -> "正在验证，请稍后刷新";
+                case BLOCKED -> result.getErrorCode() == 8 && result.getDenialCode() == 0
+                        ? (CONFIGURED_LICENSE_CARD.isEmpty() ? "会话超时，请重新激活" : "会话超时，下次启动时重新验证")
+                        : "授权不可用，请核对卡密和宿主登记";
+            };
+            if (result.hasActivationResult() && !ActivationReadinessPolicy.callSucceeded(result)) {
+                message = "本次激活未通过（" + result.getActivationResultCode() + "）\n" + message;
+            }
+            status.setText(message);
         });
     }
     private void showFailure(Throwable failure) {
         activity.runOnUiThread(() -> {
             if (!alive()) return;
             activate.setEnabled(!startup.isPending());
-            status.setText("授权请求失败（" + failure.getClass().getSimpleName() + "）");
+            status.setText(activity.getString(R.string.activation_failed, failure.getClass().getSimpleName()));
         });
     }
 }

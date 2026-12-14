@@ -1,6 +1,19 @@
-// ShadowSpace 宿主测试 App。引用 app/libs 下编译好的 ShadowSpace AAR（含 jniLibs 的 so）。
-// 无第三方 UI 依赖（不引 AndroidX）：纯 android.app.* 编程式界面。
+// Public integration sample. The SDK is supplied separately.
 plugins { id 'com.android.application' }
+
+def sdkFile = file(providers.gradleProperty('newshadowAarPath')
+        .orElse('libs/newshadow-release.aar').get())
+def checkNewshadowSdk = tasks.register('checkNewshadowSdk') {
+    group = 'verification'
+    description = 'Check the local SDK input before compiling the host.'
+    doLast {
+        if (!sdkFile.isFile() || sdkFile.length() == 0) {
+            throw new GradleException('缺少配套 SDK。请将 newshadow-release.aar 放入 app/libs/，'
+                    + '或通过 -PnewshadowAarPath 指定 AAR 绝对路径。详见 README.md。')
+        }
+    }
+}
+tasks.named('preBuild').configure { dependsOn(checkNewshadowSdk) }
 
 android {
     buildFeatures { buildConfig = true }
@@ -10,15 +23,17 @@ android {
     defaultConfig {
         // Optional local build input. No real activation material is committed.
         def configuredCard = providers.gradleProperty('newshadowLicenseCard')
-                .orElse(providers.environmentVariable('NEWSHADOW_LICENSE_CARD')).orElse('').get()
+                .orElse(providers.environmentVariable('NEWSHADOW_LICENSE_CARD')).orElse('').get().trim()
+        if (configuredCard && !(configuredCard ==~ /[!-~]{1,64}/)) {
+            throw new GradleException('请检查本机构建的授权卡密格式，或留空后在应用内输入。')
+        }
         buildConfigField 'String', 'NEWSHADOW_LICENSE_CARD', groovy.json.JsonOutput.toJson(configuredCard)
         applicationId = 'newshadow.host'
         minSdk = 28
-        // 对齐 Mundo 的兼容立场：宿主 target 保持较低，避免把新平台行为施加到（未来运行的）guest；
-        // 且 target < 30 时不受包可见性过滤，getInstalledApplications 可直接列出全部应用（免 QUERY_ALL_PACKAGES）。
+        // This compatibility sample is not a store distribution configuration.
         targetSdk = 28
-        versionCode = 1
-        versionName = '0.1'
+        versionCode = 2
+        versionName = '0.2'
         // 与 AAR 内 so 一致，仅 arm64。
         ndk { abiFilters += ['arm64-v8a'] }
     }
@@ -53,10 +68,6 @@ android {
 }
 
 dependencies {
-    // Build gate may stage this exact AAR elsewhere when a viewer holds app/libs open.
-    // Keep one dependency, never include a stale libs AAR beside the verified input.
-    def verifiedAar = providers.gradleProperty('newshadowAarPath')
-            .orElse('libs/newshadow-release.aar').get()
-    implementation files(verifiedAar)
+    implementation files(sdkFile)
     testImplementation 'junit:junit:4.13.2'
 }

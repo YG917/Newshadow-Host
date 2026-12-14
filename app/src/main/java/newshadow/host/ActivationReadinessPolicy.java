@@ -9,6 +9,11 @@ final class ActivationReadinessPolicy {
     // Native protocol Error::Timeout, not server Reason::LicenseExpired or a generic failure.
     private static final int ERROR_TIMEOUT = 8;
 
+    // A failed attempt may carry a still-active snapshot from an earlier session.
+    static boolean callSucceeded(ActivationStatus status) {
+        return status.hasActivationResult() && status.getActivationResultCode() == 0;
+    }
+
     static Action decide(ActivationStatus.Phase phase, long remainingMillis, long features,
                          int error, int denial, boolean explicitLaunch) {
         Action ordinary = decide(phase, remainingMillis, features);

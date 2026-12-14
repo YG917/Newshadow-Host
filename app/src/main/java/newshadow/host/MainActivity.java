@@ -1,50 +1,35 @@
-/*
- * 文件职责：宿主测试主界面。
- *   上部：已创建的分身列表 —— 点击=启动，长按=停止或删除登记。
- *   下部：本机可启动应用列表 —— 点击=为其创建分身。
- * 纯 android.app.* 编程式 UI，零第三方依赖。应用列表在后台线程加载，避免 ANR。
- */
 package newshadow.host;
 
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
-import android.content.pm.ApplicationInfo;
-import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.InputType;
 import android.util.Log;
-import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
-import android.widget.FrameLayout;
-import android.widget.LinearLayout;
+import android.widget.EditText;
 import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 
 import shadow.space.ShadowSpace;
 import shadow.space.api.CloneId;
 import shadow.space.api.CloneInfo;
+import shadow.space.api.LaunchDecision;
 
 public class MainActivity extends Activity {
-    private LogUploadController logUpload;
     private LicenseActivationController activation;
-
-    /** 一个可创建分身的应用条目。 */
-    private static final class AppEntry {
-        final String label;
-        final String pkg;
-        AppEntry(String label, String pkg) { this.label = label; this.pkg = pkg; }
-        @Override public String toString() { return label + "  (" + pkg + ")"; }
-    }
+    private AppPicker picker;
+    private AlertDialog actionDialog;
 
     // The owner outlives Activity recreation. Neither the backend nor its queue captures a UI.
     private static CloneManagementQueue sharedManagement;
@@ -55,8 +40,8 @@ public class MainActivity extends Activity {
                 @Override public CloneInfo create(CloneId id) {
                     return ShadowSpace.createClone(id.getPackageName(), id.getUserId());
                 }
-                @Override public boolean launch(CloneId id) {
-                    return ShadowSpace.launchClone(id.getPackageName(), id.getUserId());
+                @Override public LaunchDecision launch(CloneId id) {
+                    return ShadowSpace.launchCloneWithDecision(id.getPackageName(), id.getUserId());
                 }
                 @Override public void stop(CloneId id) {
                     ShadowSpace.stopClone(id.getPackageName(), id.getUserId());
@@ -74,13 +59,11 @@ public class MainActivity extends Activity {
     private CloneListState.Snapshot cloneSnapshot;
     private final List<CloneInfo> cloneRows = new ArrayList<>(); // UI adapter only.
     private ArrayAdapter<CloneInfo> cloneAdapter;
-    private TextView cloneEmptyView;
+    private TextView count;
+    private TextView listMessage;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private boolean resumed;
     private final Runnable pendingRefresh = this::refreshClones;
-
-    private final List<AppEntry> apps = new ArrayList<>();
-    private ArrayAdapter<AppEntry> appAdapter;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -90,76 +73,66 @@ public class MainActivity extends Activity {
         cloneRows.addAll(cloneSnapshot.rows);
         managementSession = management.openSession(handler::post, this::managementFinished);
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(12);
-        root.setPadding(pad, pad, pad, pad);
-
-        logUpload = new LogUploadController(this, root);
-        activation = new LicenseActivationController(this, root);
-
-        root.addView(header("已创建的分身（点击=启动，长按=停止 / 删除分身）"));
-        Button refresh = new Button(this);
-        refresh.setText("刷新分身列表");
-        refresh.setOnClickListener(v -> refreshClones());
-        root.addView(refresh);
-
-        FrameLayout cloneContainer = new FrameLayout(this);
-        ListView cloneList = new ListView(this);
-        cloneAdapter = new ArrayAdapter<CloneInfo>(this, android.R.layout.simple_list_item_1,
-                cloneRows) {
+        // Keep controls scrollable on small screens and with larger accessibility fonts.
+        ListView list = new ListView(this);
+        View header = getLayoutInflater().inflate(R.layout.host_header, list, false);
+        list.addHeaderView(header, null, false);
+        activation = new LicenseActivationController(this, header);
+        count = header.findViewById(R.id.clone_count);
+        count.setText(getString(R.string.list_title, cloneRows.size()));
+        listMessage = header.findViewById(R.id.list_message);
+        header.findViewById(R.id.refresh).setOnClickListener(v -> {
+            activation.refresh();
+            refreshClones();
+        });
+        header.findViewById(R.id.add_clone).setOnClickListener(v -> {
+            if (picker != null) picker.dismiss();
+            picker = new AppPicker(this, this::confirmCreate);
+            picker.show();
+        });
+        cloneAdapter = new ArrayAdapter<CloneInfo>(this, R.layout.clone_row, cloneRows) {
             @Override public View getView(int position, View convertView, ViewGroup parent) {
-                TextView row = (TextView) super.getView(position, convertView, parent);
+                View row = convertView != null ? convertView
+                        : getLayoutInflater().inflate(R.layout.clone_row, parent, false);
                 CloneInfo info = getItem(position);
-                row.setText(info.getPackageName() + "  @ user " + info.getUserId()
-                        + (cloneSnapshot.pendingDeletes.contains(info.getId()) ? "\n删除完成状态待确认（长按可重试）" : ""));
+                CloneId id = info.getId();
+                TextView title = row.findViewById(R.id.clone_title);
+                TextView detail = row.findViewById(R.id.clone_detail);
+                Button manage = row.findViewById(R.id.manage);
+                title.setText(info.getPackageName());
+                detail.setText(getString(cloneSnapshot.pendingDeletes.contains(id)
+                        ? R.string.pending_delete : R.string.clone_number, info.getUserId()));
+                manage.setContentDescription(getString(R.string.manage_clone, id.toString()));
+                manage.setOnClickListener(view -> showCloneActions(id));
                 return row;
             }
         };
-        cloneList.setAdapter(cloneAdapter);
-        cloneList.setOnItemClickListener((p, v, pos, id) -> {
-            CloneInfo info = cloneSnapshot.itemAt(pos);
-            if (info != null) launch(info);
+        list.setAdapter(cloneAdapter);
+        list.setOnItemClickListener((p, v, pos, id) -> {
+            CloneInfo info = cloneSnapshot.itemAt(pos - list.getHeaderViewsCount());
+            if (info == null) return;
+            if (cloneSnapshot.pendingDeletes.contains(info.getId())) showCloneActions(info.getId());
+            else launch(info);
         });
-        cloneList.setOnItemLongClickListener((p, v, pos, id) -> {
-            CloneInfo info = cloneSnapshot.itemAt(pos);
+        list.setOnItemLongClickListener((p, v, pos, id) -> {
+            CloneInfo info = cloneSnapshot.itemAt(pos - list.getHeaderViewsCount());
             if (info == null) return false;
             showCloneActions(info.getId());
             return true;
         });
-        cloneEmptyView = new TextView(this);
-        cloneEmptyView.setText("正在读取分身列表…");
-        cloneEmptyView.setGravity(Gravity.CENTER);
-        cloneContainer.addView(cloneList, new FrameLayout.LayoutParams(-1, -1));
-        cloneContainer.addView(cloneEmptyView, new FrameLayout.LayoutParams(-1, -1));
-        cloneList.setEmptyView(cloneEmptyView);
-        root.addView(cloneContainer, weighted(1));
-
-        root.addView(header("选择应用创建分身（点击=创建）"));
-
-        ListView appList = new ListView(this);
-        appAdapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, apps);
-        appList.setAdapter(appAdapter);
-        appList.setOnItemClickListener((p, v, pos, id) -> create(apps.get(pos).pkg));
-        root.addView(appList, weighted(2));
-
-        setContentView(root);
-
-        loadAppsAsync();
+        setContentView(list);
         if (savedInstanceState == null) handleLaunchIntent(getIntent());
     }
 
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
-        if (logUpload != null) logUpload.attach();
         if (activation != null) activation.refresh();
         refreshClones();
     }
 
     @Override protected void onPause() {
         resumed = false;
-        if (logUpload != null) logUpload.detach();
         handler.removeCallbacks(pendingRefresh);
         super.onPause();
     }
@@ -169,6 +142,8 @@ public class MainActivity extends Activity {
         handler.removeCallbacks(pendingRefresh);
         if (managementSession != null) managementSession.close();
         if (activation != null) activation.destroy();
+        if (picker != null) picker.dismiss();
+        if (actionDialog != null) actionDialog.dismiss();
         super.onDestroy();
     }
 
@@ -216,6 +191,10 @@ public class MainActivity extends Activity {
         // A recreated Activity must not replay a previously consumed launch request.
         intent.removeExtra("launch");
         final int userId = intent.getIntExtra("user", 0);
+        if (userId < 0 || pkg.trim().isEmpty()) {
+            toast("包名或分身编号无效");
+            return;
+        }
         Log.d("HostLaunch", "entry=CLI event=REQUEST");
         awaitActivation("CLI", pkg, userId, () -> launchFromIntent(pkg, userId));
     }
@@ -226,8 +205,37 @@ public class MainActivity extends Activity {
 
     // ---------------- 动作 ----------------
 
-    private void create(String pkg) {
-        submit(CloneManagementQueue.Operation.CREATE, pkg, ShadowSpace.DEFAULT_USER_ID);
+    private void confirmCreate(AppChoice item) {
+        if (isFinishing() || isDestroyed()) return;
+        EditText user = new EditText(this);
+        user.setHint(R.string.user_id);
+        user.setInputType(InputType.TYPE_CLASS_NUMBER);
+        user.setText(String.format(Locale.ROOT, "%d", cloneSnapshot.nextUser(item.packageName)));
+        user.setSelectAllOnFocus(true);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("添加分身 · " + item.label)
+                .setMessage(item.packageName + "\n选一个未使用的分身编号，默认填入最小可用值。")
+                .setView(user)
+                .setPositiveButton("创建", null)
+                .setNegativeButton(android.R.string.cancel, null).create();
+        actionDialog = dialog;
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            int number;
+            try { number = Integer.parseInt(user.getText().toString()); }
+            catch (NumberFormatException invalid) { number = -1; }
+            if (number < 0) { user.setError("请输入 0 到 2147483647 的整数"); return; }
+            CloneId id = new CloneId(item.packageName, number);
+            if (cloneSnapshot.pendingDeletes.contains(id)) {
+                user.setError("该编号还在等待确认删除");
+                return;
+            }
+            for (CloneInfo row : cloneSnapshot.rows) {
+                if (id.equals(row.getId())) { user.setError("该编号已登记，请换一个编号"); return; }
+            }
+            dialog.dismiss();
+            submit(CloneManagementQueue.Operation.CREATE, item.packageName, number);
+        });
     }
 
     private void launch(CloneInfo info) {
@@ -255,7 +263,8 @@ public class MainActivity extends Activity {
     // Keep host receipts useful without writing package names, virtual users or exception text to logcat.
     private static void logLaunchResult(String entry, CloneManagementQueue.Result result) {
         if (result.failure == null) {
-            Log.d("HostLaunch", "entry=" + entry + " event=RESULT submitted=" + result.submitted);
+            Log.d("HostLaunch", "entry=" + entry + " event=RESULT status=" + result.launch.getStatus()
+                    + " reason=" + result.launch.getReason() + " submitted=" + result.submitted);
         } else {
             Log.w("HostLaunch", "entry=" + entry + " event=THROW type=" + result.failure.getClass().getSimpleName());
         }
@@ -276,11 +285,11 @@ public class MainActivity extends Activity {
 
     private void showCloneActions(CloneId id) {
         if (cloneSnapshot.pendingDeletes.contains(id)) {
-            new AlertDialog.Builder(this).setTitle(id.toString())
+            actionDialog = new AlertDialog.Builder(this).setTitle(id.toString())
                     .setItems(new String[]{"重试删除分身…"}, (dialog, which) -> confirmDelete(id))
                     .setNegativeButton("取消", null).show();
         } else {
-            new AlertDialog.Builder(this).setTitle(id.toString())
+            actionDialog = new AlertDialog.Builder(this).setTitle(id.toString())
                     .setItems(new String[]{"停止分身", "删除分身…"}, (dialog, which) -> {
                         if (which == 0) stop(id); else confirmDelete(id);
                     }).setNegativeButton("取消", null).show();
@@ -292,11 +301,11 @@ public class MainActivity extends Activity {
     }
 
     private void confirmDelete(CloneId id) {
-        new AlertDialog.Builder(this).setTitle("删除分身登记并清除数据？")
+        actionDialog = new AlertDialog.Builder(this).setTitle("删除分身登记并清除数据？")
                 .setMessage(id + "\n\n会请求停止分身，退出完成后移除登记，并清除虚拟语言和账号服务状态。"
-                        + "同时会尝试清理该分身的内部和专属外部数据。已清理的数据不可恢复；登记消失不保证文件已全部清除。"
+                        + "同时会尝试清理该分身的内部和专属外部数据。已清理的数据不可恢复，登记消失不保证文件已全部清除。"
                         + "不会卸载已安装的 APK，也不会清理其他分身。"
-                        + "\n\n删除可能异步完成；待确认期间不重新创建或启动同一身份。"
+                        + "\n\n删除可能异步完成，待确认期间不能重新创建或启动同一身份。"
                         + "若服务重启或删除未完成，可刷新列表后手动重试。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("删除分身", (dialog, which) -> delete(id)).show();
@@ -321,9 +330,9 @@ public class MainActivity extends Activity {
                 new CloneManagementQueue.Command(operation, pkg, userId));
         if (cli) logCliAdmission(admission);
         if (admission == CloneManagementQueue.Admission.FULL) {
-            toast("管理队列已满，请稍后重试；本次请求未提交");
+            toast("管理队列已满，本次请求未提交，请稍后重试");
         } else if (admission == CloneManagementQueue.Admission.CLOSED) {
-            toast("管理会话已关闭；本次请求未提交");
+            toast("管理会话已关闭，本次请求未提交");
         }
     }
 
@@ -335,6 +344,7 @@ public class MainActivity extends Activity {
             cloneRows.clear();
             cloneRows.addAll(cloneSnapshot.rows);
             cloneAdapter.notifyDataSetChanged();
+            count.setText(getString(R.string.list_title, cloneRows.size()));
         }
         CloneManagementQueue.Command command = result.command;
         String id = command.packageName + " @ user " + command.userId;
@@ -342,13 +352,13 @@ public class MainActivity extends Activity {
             logLaunchResult("LIST", result);
         }
         if (result.failure != null && command.operation != CloneManagementQueue.Operation.REFRESH) {
-            toast("管理请求失败，请刷新确认状态：" + result.failure.getMessage());
+            toast("操作未完成，请刷新列表确认 · " + result.failure.getClass().getSimpleName());
         } else if (result.failure == null) {
             switch (command.operation) {
                 case CREATE: toast("已创建分身：" + result.created.getId()); break;
                 case LAUNCH: case CLI_LAUNCH:
-                    toast((result.submitted ? "启动请求已提交：" : "启动请求被拒绝：") + id); break;
-                case STOP: toast("停止请求已提交；登记和实例目录保留：" + id); break;
+                    toast(LaunchFeedback.describe(result.launch) + "\n" + id); break;
+                case STOP: toast("停止请求已提交，登记和实例目录保留：" + id); break;
                 case DELETE: toast("删除登记请求已提交，完成状态以新列表确认为准：" + id); break;
                 default: break;
             }
@@ -356,65 +366,17 @@ public class MainActivity extends Activity {
         RuntimeException listFailure = command.operation == CloneManagementQueue.Operation.REFRESH
                 ? result.failure : result.refreshFailure;
         if (listFailure != null) {
-            cloneEmptyView.setText("分身列表读取失败，请点刷新重试");
-            toast("列表刷新失败，原列表及待确认状态保留：" + listFailure.getMessage());
+            listMessage.setText("列表读取失败，已保留上次结果，请点刷新重试");
             return; // No repeated automatic error toasts; resume/manual refresh can retry.
         }
-        cloneEmptyView.setText("暂无分身，请从下方选择应用创建");
+        listMessage.setText(cloneRows.isEmpty() ? R.string.not_registered : R.string.list_hint);
         if (result.completedDeletes > 0) toast("已确认删除 " + result.completedDeletes + " 个分身登记");
         handler.removeCallbacks(pendingRefresh);
         if (resumed && !cloneSnapshot.pendingDeletes.isEmpty()) handler.postDelayed(pendingRefresh, 1000);
-    }
-
-    // ---------------- 加载可创建分身的应用 ----------------
-
-    private void loadAppsAsync() {
-        new Thread(() -> {
-            final List<AppEntry> loaded = queryLaunchableApps();
-            runOnUiThread(() -> {
-                if (isDestroyed()) return;
-                apps.clear();
-                apps.addAll(loaded);
-                appAdapter.notifyDataSetChanged();
-            });
-        }, "load-apps").start();
-    }
-
-    private List<AppEntry> queryLaunchableApps() {
-        PackageManager pm = getPackageManager();
-        String self = getPackageName();
-        List<AppEntry> out = new ArrayList<>();
-        for (ApplicationInfo ai : pm.getInstalledApplications(0)) {
-            if (ai.packageName.equals(self)) continue;
-            // 只列“有启动入口”的用户可见应用。
-            Intent launch = pm.getLaunchIntentForPackage(ai.packageName);
-            if (launch == null) continue;
-            CharSequence label = pm.getApplicationLabel(ai);
-            out.add(new AppEntry(label == null ? ai.packageName : label.toString(), ai.packageName));
-        }
-        Collections.sort(out, (a, b) -> a.label.compareToIgnoreCase(b.label));
-        return out;
-    }
-
-    // ---------------- 小工具 ----------------
-
-    private TextView header(String text) {
-        TextView t = new TextView(this);
-        t.setText(text);
-        t.setPadding(0, dp(10), 0, dp(4));
-        return t;
-    }
-
-    private LinearLayout.LayoutParams weighted(float weight) {
-        return new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, weight);
     }
 
     private void toast(String m) {
         Toast.makeText(this, m, Toast.LENGTH_SHORT).show();
     }
 
-    private int dp(int v) {
-        return (int) (v * getResources().getDisplayMetrics().density);
-    }
 }

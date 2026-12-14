@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:minHeight="76dp" android:gravity="center_vertical" android:paddingHorizontal="16dp"
+    android:paddingVertical="12dp">
+    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
+        android:layout_weight="1" android:orientation="vertical">
+        <TextView style="@style/Label.Heading" android:id="@+id/clone_title" android:textSize="16sp" />
+        <TextView style="@style/Label" android:id="@+id/clone_detail" android:layout_marginTop="3dp" />
+    </LinearLayout>
+    <Button style="@style/Action" android:id="@+id/manage" android:text="@string/more"
+        android:focusable="false" />
+</LinearLayout>

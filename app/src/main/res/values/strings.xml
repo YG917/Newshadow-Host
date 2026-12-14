@@ -1,4 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">ShadowSpace 宿主</string>
+    <string name="app_name">Newshadow Host</string>
+    <string name="refresh">刷新</string>
+    <string name="add_clone">添加分身</string>
+    <string name="reading">正在读取分身列表…</string>
+    <string name="list_title">我的分身 · %1$d</string>
+    <string name="list_hint">点击启动，长按管理分身</string>
+    <string name="activate">卡密激活</string>
+    <string name="more">管理</string>
+    <string name="search_apps">搜索应用名或包名</string>
+    <string name="choose_app">选择已安装的应用</string>
+    <string name="user_id">分身编号</string>
+    <string name="clone_number">分身 #%1$d</string>
+    <string name="pending_delete">分身 #%1$d  ·  等待确认删除</string>
+    <string name="manage_clone">管理 %1$s</string>
+    <string name="activation_failed">授权请求失败（%1$s）</string>
+    <string name="not_registered">还没有分身\n点「添加分身」选择已安装的应用</string>
 </resources>

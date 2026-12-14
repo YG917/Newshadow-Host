@@ -9,6 +9,8 @@ import java.util.List;
 
 import shadow.space.api.CloneId;
 import shadow.space.api.CloneInfo;
+import shadow.space.api.LaunchDecision;
+import shadow.space.api.LaunchReason;
 
 import static org.junit.Assert.*;
 
@@ -38,9 +40,10 @@ public final class CloneListStateTest {
             registered.add(info);
             return info;
         }
-        @Override public boolean launch(CloneId id) {
+        @Override public LaunchDecision launch(CloneId id) {
             action("launch", id);
-            return launchAccepted;
+            return launchAccepted ? LaunchDecision.submitted(id)
+                    : LaunchDecision.rejected(id, LaunchReason.STOPPING);
         }
         @Override public void stop(CloneId id) { action("stop", id); }
         @Override public void delete(CloneId id) {
@@ -209,7 +212,7 @@ public final class CloneListStateTest {
         backend.launchAccepted = false;
         CloneListState state = new CloneListState(backend);
         state.refresh();
-        assertFalse(state.launch(FIRST.getId()));
+        assertTrue(state.launch(FIRST.getId()).isRetryable());
         assertEquals(Collections.singletonList("launch:sample.first@0"), backend.calls);
     }
 
@@ -240,7 +243,32 @@ public final class CloneListStateTest {
         state.delete(FIRST.getId());
         assertThrows(IllegalStateException.class, () -> state.create(FIRST.getId()));
         assertThrows(IllegalStateException.class, () -> state.launchOrCreate(FIRST.getId()));
-        assertTrue(state.launchOrCreate(SECOND.getId()));
+        assertTrue(state.launchOrCreate(SECOND.getId()).isSubmitted());
         assertEquals(Arrays.asList("delete:sample.first@0", "create:sample.first@1", "launch:sample.first@1"), backend.calls);
+    }
+
+    @Test public void suggestedUserSkipsRegisteredAndPendingIdsForThisPackageOnly() {
+        Backend backend = new Backend();
+        backend.registered.addAll(Arrays.asList(FIRST, clone("sample.first", 3), clone("sample.other", 2)));
+        CloneListState state = new CloneListState(backend);
+        state.refresh();
+        state.restorePendingDeletes(Collections.singletonList(SECOND.getId()));
+        CloneListState.Snapshot snapshot = state.snapshot(1);
+        assertEquals(2, snapshot.nextUser("sample.first"));
+        assertEquals(0, snapshot.nextUser("sample.other"));
+        assertEquals(0, snapshot.nextUser("new.app"));
+        state.refresh();
+        assertEquals(1, state.snapshot(2).nextUser("sample.first"));
+        assertEquals(2, snapshot.nextUser("sample.first"));
+    }
+
+    @Test public void duplicateCreationDoesNotCallTheSdk() {
+        Backend backend = new Backend();
+        backend.registered.add(FIRST);
+        CloneListState state = new CloneListState(backend);
+        state.refresh();
+        assertThrows(IllegalStateException.class, () -> state.create(FIRST.getId()));
+        assertTrue(backend.calls.isEmpty());
+        assertEquals(SECOND.getId(), state.create(SECOND.getId()).getId());
     }
 }

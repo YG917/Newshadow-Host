@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- ShadowSpace 宿主测试模板清单。系统 Material 主题，避免引入 AndroidX。 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <application
         android:name=".HostApp"
         android:label="@string/app_name"
+        android:icon="@drawable/ic_stack"
         android:allowBackup="false"
-        android:theme="@android:style/Theme.Material.Light.DarkActionBar">
+        android:theme="@style/HostTheme">
 
         <activity
             android:name=".MainActivity"
@@ -25,6 +25,7 @@
         <provider
             android:name=".AdbCloneControlProvider"
             android:authorities="${applicationId}.adbclone"
+            android:permission="android.permission.DUMP"
             android:exported="true" />
     </application>
 </manifest>

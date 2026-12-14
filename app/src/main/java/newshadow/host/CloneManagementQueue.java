@@ -12,6 +12,7 @@ import java.util.concurrent.TimeUnit;
 
 import shadow.space.api.CloneId;
 import shadow.space.api.CloneInfo;
+import shadow.space.api.LaunchDecision;
 
 /** Process-owned serial management lane. Closing a UI session never interrupts an SDK call. */
 final class CloneManagementQueue {
@@ -37,6 +38,7 @@ final class CloneManagementQueue {
         final Command command;
         final CloneListState.Snapshot snapshot;
         final CloneInfo created;
+        final LaunchDecision launch;
         final boolean submitted;
         final int completedDeletes;
         final RuntimeException failure;
@@ -44,12 +46,14 @@ final class CloneManagementQueue {
         final RuntimeException refreshFailure;
 
         Result(Command command, CloneListState.Snapshot snapshot, CloneInfo created,
-                boolean submitted, int completedDeletes, RuntimeException failure,
+                LaunchDecision launch, int completedDeletes, RuntimeException failure,
                 RuntimeException refreshFailure) {
             this.command = command;
             this.snapshot = snapshot;
             this.created = created;
-            this.submitted = submitted;
+            this.launch = launch;
+            this.submitted = launch != null ? launch.isSubmitted() : failure == null
+                    && (command.operation == Operation.STOP || command.operation == Operation.DELETE);
             this.completedDeletes = completedDeletes;
             this.failure = failure;
             this.refreshFailure = refreshFailure;
@@ -174,7 +178,7 @@ final class CloneManagementQueue {
 
     private Result execute(Command command) {
         CloneInfo created = null;
-        boolean submitted = false;
+        LaunchDecision launch = null;
         int completed = 0;
         RuntimeException failure = null;
         RuntimeException refreshFailure = null;
@@ -184,15 +188,19 @@ final class CloneManagementQueue {
             } else {
                 CloneId id = new CloneId(command.packageName, command.userId);
                 switch (command.operation) {
-                    case CREATE: created = state.create(id); break;
-                    case LAUNCH: submitted = state.launch(id); break;
+                    case CREATE:
+                        // Reject a stale selection instead of silently reusing a registered ID.
+                        completed = state.refresh();
+                        created = state.create(id);
+                        break;
+                    case LAUNCH: launch = state.launch(id); break;
                     case CLI_LAUNCH:
                         // One command, one lane: list/create/launch cannot interleave with delete.
                         completed = state.refresh();
-                        submitted = state.launchOrCreate(id);
+                        launch = state.launchOrCreate(id);
                         break;
-                    case STOP: state.stop(id); submitted = true; break;
-                    case DELETE: state.delete(id); submitted = true; break;
+                    case STOP: state.stop(id); break;
+                    case DELETE: state.delete(id); break;
                     default: throw new IllegalArgumentException("Unknown management operation");
                 }
             }
@@ -207,6 +215,6 @@ final class CloneManagementQueue {
         }
         CloneListState.Snapshot snapshot = state.snapshot(++version);
         latest = snapshot; // Publish even when the originating Activity has been destroyed.
-        return new Result(command, snapshot, created, submitted, completed, failure, refreshFailure);
+        return new Result(command, snapshot, created, launch, completed, failure, refreshFailure);
     }
 }

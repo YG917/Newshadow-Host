@@ -15,6 +15,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import shadow.space.api.CloneId;
 import shadow.space.api.CloneInfo;
+import shadow.space.api.LaunchDecision;
+import shadow.space.api.LaunchReason;
 
 import static org.junit.Assert.*;
 import static newshadow.host.CloneManagementQueue.Admission.*;
@@ -39,7 +41,7 @@ public final class CloneManagementQueueTest {
         volatile Gate gate;
         volatile RuntimeException listFailure;
         volatile RuntimeException actionFailure;
-        volatile boolean launchAccepted = true;
+        volatile LaunchDecision launchResult;
         volatile boolean immediateDelete;
         volatile boolean failListAfterDelete;
 
@@ -67,7 +69,10 @@ public final class CloneManagementQueueTest {
             registered.add(created);
             return created;
         }
-        @Override public boolean launch(CloneId id) { call("launch:" + id); return launchAccepted; }
+        @Override public LaunchDecision launch(CloneId id) {
+            call("launch:" + id);
+            return launchResult == null ? LaunchDecision.submitted(id) : launchResult;
+        }
         @Override public void stop(CloneId id) { call("stop:" + id); }
         @Override public void delete(CloneId id) {
             call("delete:" + id);
@@ -253,9 +258,10 @@ public final class CloneManagementQueueTest {
         session.submit(command(CLI_LAUNCH)); CloneManagementQueue.Result result = ui.next();
         assertTrue(result.submitted); assertNull(result.failure);
         assertEquals(Arrays.asList("list", "create:sample.app@0", "launch:sample.app@0", "list"), backend.calls);
-        backend.calls.clear(); backend.launchAccepted = false;
+        backend.calls.clear(); backend.launchResult = LaunchDecision.rejected(ID, LaunchReason.NO_FREE_SLOT);
         session.submit(command(CLI_LAUNCH)); CloneManagementQueue.Result denied = ui.next();
         assertNull(denied.failure); assertFalse(denied.submitted);
+        assertEquals(LaunchReason.NO_FREE_SLOT, denied.launch.getReason());
         assertEquals(Arrays.asList("list", "launch:sample.app@0", "list"), backend.calls); session.close();
     }
 
@@ -265,7 +271,7 @@ public final class CloneManagementQueueTest {
         Ui ui = new Ui(); CloneManagementQueue.Session session = ui.open(queue);
         session.submit(command(CLI_LAUNCH)); assertNotNull(ui.next().failure);
         session.submit(command(CREATE)); assertNotNull(ui.next().failure);
-        assertEquals(Arrays.asList("list", "list", "list"), backend.calls);
+        assertEquals(Arrays.asList("list", "list", "list", "list"), backend.calls);
         backend.registered.clear(); backend.calls.clear();
         session.submit(command(CLI_LAUNCH)); CloneManagementQueue.Result confirmed = ui.next();
         assertNull(confirmed.failure); assertTrue(confirmed.submitted); assertEquals(1, confirmed.completedDeletes);
@@ -280,6 +286,52 @@ public final class CloneManagementQueueTest {
         session.submit(command(CLI_LAUNCH)); CloneManagementQueue.Result result = ui.next();
         assertSame(backend.listFailure, result.failure); assertFalse(result.submitted);
         assertEquals(Arrays.asList("list", "list"), backend.calls); session.close();
+    }
+
+    @Test public void queuedDecisionSurvivesListAndCliWithoutReplay() throws Exception {
+        Backend backend = new Backend();
+        backend.registered.add(INFO);
+        backend.launchResult = LaunchDecision.queued(ID, LaunchReason.MAINTENANCE_DRAINING);
+        Ui ui = new Ui();
+        CloneManagementQueue.Session session = ui.open(queue(backend));
+        session.submit(command(REFRESH)); ui.next();
+        for (CloneManagementQueue.Operation action : Arrays.asList(LAUNCH, CLI_LAUNCH)) {
+            session.submit(command(action));
+            CloneManagementQueue.Result result = ui.next();
+            assertEquals(backend.launchResult, result.launch);
+            assertTrue(result.launch.isQueued());
+            assertFalse(result.submitted);
+            assertNull(result.failure);
+        }
+        session.submit(command(REFRESH)); ui.next();
+        assertEquals(2, Collections.frequency(backend.calls, "launch:" + ID));
+        session.close();
+    }
+
+    @Test public void stalePickerSelectionCannotCreateAnExistingIdentity() throws Exception {
+        Backend backend = new Backend();
+        Ui ui = new Ui();
+        CloneManagementQueue.Session session = ui.open(queue(backend));
+        session.submit(command(REFRESH)); ui.next();
+        backend.registered.add(INFO);
+        session.submit(command(CREATE));
+        CloneManagementQueue.Result result = ui.next();
+        assertNotNull(result.failure);
+        assertNull(result.created);
+        assertFalse(backend.calls.contains("create:" + ID));
+        assertSame(INFO, result.snapshot.itemAt(0));
+        session.close();
+    }
+
+    @Test public void missingFreshSnapshotPreventsCreation() throws Exception {
+        Backend backend = new Backend();
+        backend.listFailure = new IllegalStateException("unavailable");
+        Ui ui = new Ui();
+        CloneManagementQueue.Session session = ui.open(queue(backend));
+        session.submit(command(CREATE));
+        assertSame(backend.listFailure, ui.next().failure);
+        assertFalse(backend.calls.contains("create:" + ID));
+        session.close();
     }
 
     @Test public void acceptedQueuedCliSurvivesCloseWhileOrdinaryUiWorkIsCanceled() throws Exception {

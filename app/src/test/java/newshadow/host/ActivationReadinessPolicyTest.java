@@ -6,6 +6,14 @@ import static newshadow.host.ActivationReadinessPolicy.Action.*;
 import static org.junit.Assert.*;
 
 public final class ActivationReadinessPolicyTest {
+    @Test public void currentSessionCannotTurnFailedVerificationIntoSuccess() {
+        long[] data = new long[8];
+        data[0] = ActivationStatus.Phase.ACTIVE.ordinal();
+        assertFalse(ActivationReadinessPolicy.callSucceeded(new ActivationStatus(data)));
+        assertFalse(ActivationReadinessPolicy.callSucceeded(new ActivationStatus(data, 1)));
+        assertTrue(ActivationReadinessPolicy.callSucceeded(new ActivationStatus(data, 0)));
+    }
+
     @Test public void missingLocalInputOffersManualEntryOnlyWhenAnOnlineRequestIsNeeded() {
         for (ActivationReadinessPolicy.Action action : ActivationReadinessPolicy.Action.values()) {
             assertEquals(action, ActivationReadinessPolicy.withConfiguredCard(action, true));
